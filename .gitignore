@@ -1,0 +1,26 @@
+# Raw data -- too large and contains 
+# sensitive borrower information
+data/raw/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Environment files
+.env
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Kaggle credentials
+.kaggle/
+
+# NOTE: data/processed/ IS included in GitHub
+# so the Streamlit app can load it directly
+# NOTE: outputs/ IS included so scaler.pkl
+# and feature_names.pkl are available
