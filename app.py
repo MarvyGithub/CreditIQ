@@ -49,32 +49,203 @@ COLOR_ENSEMBLE             = '#16A34A'
 # per session -- not on every user interaction.
 
 @st.cache_data
-def load_processed_data():
+def load_or_generate_data():
     """
-    Loads the processed feature engineered data
-    that was created in Notebook 3.
-    Returns training and test features and targets.
+    Loads processed data if available locally.
+    If not available (Streamlit Cloud) downloads
+    from Kaggle API and processes from scratch.
+    This mirrors how MacroSense handles FRED data.
     """
     base_path = os.path.join('data', 'processed')
-
-    features_train = pd.read_csv(
-        os.path.join(base_path, 'features_train.csv')
+    train_path = os.path.join(
+        base_path, 'features_train.csv'
     )
-    features_test  = pd.read_csv(
-        os.path.join(base_path, 'features_test.csv')
-    )
-    target_train   = pd.read_csv(
-        os.path.join(base_path, 'target_train.csv')
-    ).squeeze()
-    target_test    = pd.read_csv(
-        os.path.join(base_path, 'target_test.csv')
-    ).squeeze()
 
-    feature_names  = features_train.columns.tolist()
+    # Check if processed data exists locally
+    if os.path.exists(train_path):
+        # Load from disk (local development)
+        features_train = pd.read_csv(train_path)
+        features_test  = pd.read_csv(
+            os.path.join(base_path,
+                         'features_test.csv')
+        )
+        target_train = pd.read_csv(
+            os.path.join(base_path,
+                         'target_train.csv')
+        ).squeeze()
+        target_test = pd.read_csv(
+            os.path.join(base_path,
+                         'target_test.csv')
+        ).squeeze()
+
+    else:
+        # Download from Kaggle at runtime
+        # (Streamlit Cloud deployment)
+        import subprocess
+        import zipfile
+
+        st.info(
+            "First load: downloading and processing "
+            "150,000 borrower records from Kaggle. "
+            "This takes 2 to 3 minutes and will "
+            "not repeat during this session."
+        )
+
+        # Get Kaggle credentials from
+        # Streamlit secrets
+        os.environ['KAGGLE_USERNAME'] = (
+            st.secrets['KAGGLE_USERNAME']
+        )
+        os.environ['KAGGLE_KEY'] = (
+            st.secrets['KAGGLE_KEY']
+        )
+
+        # Download dataset
+        os.makedirs('data/raw', exist_ok=True)
+        subprocess.run([
+            'python', '-m', 'kaggle',
+            'competitions', 'download',
+            '-c', 'GiveMeSomeCredit',
+            '-p', 'data/raw'
+        ])
+
+        # Unzip
+        zip_path = 'data/raw/GiveMeSomeCredit.zip'
+        if os.path.exists(zip_path):
+            with zipfile.ZipFile(
+                zip_path, 'r'
+            ) as z:
+                z.extractall('data/raw')
+
+        # Process data
+        (features_train, features_test,
+         target_train, target_test) = (
+            process_raw_data()
+        )
+
+    feature_names = features_train.columns.tolist()
 
     return (features_train, features_test,
-            target_train,   target_test,
+            target_train, target_test,
             feature_names)
+
+
+def process_raw_data():
+    """
+    Applies the same feature engineering
+    pipeline as Notebook 3 to raw data.
+    """
+    from sklearn.model_selection import (
+        train_test_split
+    )
+    from sklearn.preprocessing import StandardScaler
+    from imblearn.over_sampling import SMOTE
+
+    raw = pd.read_csv(
+        'data/raw/cs-training.csv',
+        index_col=0
+    )
+
+    target_col   = 'SeriousDlqin2yrs'
+    feature_cols = [
+        c for c in raw.columns
+        if c != target_col
+    ]
+
+    X = raw[feature_cols].copy()
+    y = raw[target_col].copy()
+
+    # Fill missing values with median
+    X['MonthlyIncome'] = X['MonthlyIncome'].fillna(
+        X['MonthlyIncome'].median()
+    )
+    X['NumberOfDependents'] = (
+        X['NumberOfDependents'].fillna(
+            X['NumberOfDependents'].median()
+        )
+    )
+
+    # Cap outliers
+    caps = {
+        'RevolvingUtilizationOfUnsecuredLines': 1.5,
+        'DebtRatio'                           : 1.0,
+        'MonthlyIncome'                       : 100000,
+        'NumberOfTime30-59DaysPastDueNotWorse': 10,
+        'NumberOfTime60-89DaysPastDueNotWorse': 10,
+        'NumberOfTimes90DaysLate'             : 10,
+        'NumberOfOpenCreditLinesAndLoans'     : 40,
+        'NumberRealEstateLoansOrLines'        : 10,
+        'NumberOfDependents'                  : 10,
+    }
+    for col, cap in caps.items():
+        X[col] = X[col].clip(upper=cap)
+
+    # Engineer new features
+    X['TotalTimesLate'] = (
+        X['NumberOfTime30-59DaysPastDueNotWorse'] +
+        X['NumberOfTime60-89DaysPastDueNotWorse'] +
+        X['NumberOfTimes90DaysLate']
+    )
+    X['FinancialPressureScore'] = (
+        X['DebtRatio'] +
+        X['RevolvingUtilizationOfUnsecuredLines']
+    )
+    X['IncomePerDependent'] = (
+        X['MonthlyIncome'] /
+        (X['NumberOfDependents'] + 1)
+    )
+
+    # Train test split
+    X_train, X_test, y_train, y_test = (
+        train_test_split(
+            X, y,
+            test_size=0.20,
+            random_state=42,
+            stratify=y
+        )
+    )
+
+    # SMOTE on training only
+    smote = SMOTE(random_state=42)
+    X_train_bal, y_train_bal = (
+        smote.fit_resample(X_train, y_train)
+    )
+
+    # Scale features
+    scaler = StandardScaler()
+    X_train_scaled = pd.DataFrame(
+        scaler.fit_transform(X_train_bal),
+        columns=X.columns
+    )
+    X_test_scaled = pd.DataFrame(
+        scaler.transform(X_test),
+        columns=X.columns
+    )
+
+    # Save scaler
+    joblib.dump(scaler, 'outputs/scaler.pkl')
+
+    # Save processed files
+    os.makedirs('data/processed', exist_ok=True)
+    X_train_scaled.to_csv(
+        'data/processed/features_train.csv',
+        index=False
+    )
+    X_test_scaled.to_csv(
+        'data/processed/features_test.csv',
+        index=False
+    )
+    y_train_bal.to_csv(
+        'data/processed/target_train.csv',
+        index=False
+    )
+    y_test.to_csv(
+        'data/processed/target_test.csv',
+        index=False
+    )
+
+    return (X_train_scaled, X_test_scaled,
+            y_train_bal, y_test)
 
 
 @st.cache_resource
@@ -177,7 +348,7 @@ with st.spinner(
      features_test,
      target_train,
      target_test,
-     feature_names) = load_processed_data()
+     feature_names) = load_or_generate_data()
 
     (lr_model,
      rf_model,
