@@ -43,322 +43,147 @@ COLOR_NO_DEFAULT           = '#2563EB'
 COLOR_DEFAULT              = '#DC2626'
 COLOR_ENSEMBLE             = '#16A34A'
 
-# ── Section 4: Data Loading and Model Training ───────────
-# We load processed data and retrain models at startup.
-# Models are cached so training only happens once
-# per session -- not on every user interaction.
+# ── Section 4: Load Everything From GitHub ────
+# We load pre-trained models and processed data
+# directly from files already in the repository.
+# No downloading or retraining needed.
 
 @st.cache_data
-def load_or_generate_data():
+def load_all_data():
     """
-    Loads processed data if available locally.
-    If not available (Streamlit Cloud) downloads
-    from Kaggle API and processes from scratch.
-    This mirrors how MacroSense handles FRED data.
+    Loads all processed data from the repository.
+    Uses features_test.csv for all dashboard
+    functionality since features_train.csv is
+    excluded from GitHub due to file size (58MB).
     """
     base_path = os.path.join('data', 'processed')
-    train_path = os.path.join(
-        base_path, 'features_train.csv'
+
+    features_test = pd.read_csv(
+        os.path.join(base_path,
+                     'features_test.csv')
     )
+    target_test = pd.read_csv(
+        os.path.join(base_path,
+                     'target_test.csv')
+    ).squeeze()
 
-    # Check if processed data exists locally
-    if os.path.exists(train_path):
-        # Load from disk (local development)
-        features_train = pd.read_csv(train_path)
-        features_test  = pd.read_csv(
-            os.path.join(base_path,
-                         'features_test.csv')
-        )
-        target_train = pd.read_csv(
-            os.path.join(base_path,
-                         'target_train.csv')
-        ).squeeze()
-        target_test = pd.read_csv(
-            os.path.join(base_path,
-                         'target_test.csv')
-        ).squeeze()
+    target_train = pd.read_csv(
+        os.path.join(base_path,
+                     'target_train.csv')
+    ).squeeze()
 
-    else:
-        # Download from Kaggle at runtime
-        # (Streamlit Cloud deployment)
-        import subprocess
-        import zipfile
+    feature_names = features_test.columns.tolist()
 
-        st.info(
-            "First load: downloading and processing "
-            "150,000 borrower records from Kaggle. "
-            "This takes 2 to 3 minutes and will "
-            "not repeat during this session."
-        )
-
-        # Get Kaggle credentials from
-        # Streamlit secrets
-        os.environ['KAGGLE_USERNAME'] = (
-            st.secrets['KAGGLE_USERNAME']
-        )
-        os.environ['KAGGLE_KEY'] = (
-            st.secrets['KAGGLE_KEY']
-        )
-
-        # Download dataset
-        os.makedirs('data/raw', exist_ok=True)
-        subprocess.run([
-            'python', '-m', 'kaggle',
-            'competitions', 'download',
-            '-c', 'GiveMeSomeCredit',
-            '-p', 'data/raw'
-        ])
-
-        # Unzip
-        zip_path = 'data/raw/GiveMeSomeCredit.zip'
-        if os.path.exists(zip_path):
-            with zipfile.ZipFile(
-                zip_path, 'r'
-            ) as z:
-                z.extractall('data/raw')
-
-        # Process data
-        (features_train, features_test,
-         target_train, target_test) = (
-            process_raw_data()
-        )
-
-    feature_names = features_train.columns.tolist()
-
-    return (features_train, features_test,
+    return (features_test, features_test,
             target_train, target_test,
             feature_names)
 
 
-def process_raw_data():
+@st.cache_resource
+def load_pretrained_models():
     """
-    Applies the same feature engineering
-    pipeline as Notebook 3 to raw data.
+    Loads pre-trained models directly from
+    pkl files saved in the repository.
+    This avoids retraining on every session.
     """
-    from sklearn.model_selection import (
-        train_test_split
-    )
-    from sklearn.preprocessing import StandardScaler
-    from imblearn.over_sampling import SMOTE
-
-    raw = pd.read_csv(
-        'data/raw/cs-training.csv',
-        index_col=0
+    models_path = os.path.join(
+        'outputs', 'models'
     )
 
-    target_col   = 'SeriousDlqin2yrs'
-    feature_cols = [
-        c for c in raw.columns
-        if c != target_col
-    ]
-
-    X = raw[feature_cols].copy()
-    y = raw[target_col].copy()
-
-    # Fill missing values with median
-    X['MonthlyIncome'] = X['MonthlyIncome'].fillna(
-        X['MonthlyIncome'].median()
+    xgb_model = joblib.load(
+        os.path.join(models_path, 'XGBoost.pkl')
     )
-    X['NumberOfDependents'] = (
-        X['NumberOfDependents'].fillna(
-            X['NumberOfDependents'].median()
-        )
+    lr_model = joblib.load(
+        os.path.join(models_path,
+                     'LogisticRegression.pkl')
     )
 
-    # Cap outliers
-    caps = {
-        'RevolvingUtilizationOfUnsecuredLines': 1.5,
-        'DebtRatio'                           : 1.0,
-        'MonthlyIncome'                       : 100000,
-        'NumberOfTime30-59DaysPastDueNotWorse': 10,
-        'NumberOfTime60-89DaysPastDueNotWorse': 10,
-        'NumberOfTimes90DaysLate'             : 10,
-        'NumberOfOpenCreditLinesAndLoans'     : 40,
-        'NumberRealEstateLoansOrLines'        : 10,
-        'NumberOfDependents'                  : 10,
-    }
-    for col, cap in caps.items():
-        X[col] = X[col].clip(upper=cap)
-
-    # Engineer new features
-    X['TotalTimesLate'] = (
-        X['NumberOfTime30-59DaysPastDueNotWorse'] +
-        X['NumberOfTime60-89DaysPastDueNotWorse'] +
-        X['NumberOfTimes90DaysLate']
-    )
-    X['FinancialPressureScore'] = (
-        X['DebtRatio'] +
-        X['RevolvingUtilizationOfUnsecuredLines']
-    )
-    X['IncomePerDependent'] = (
-        X['MonthlyIncome'] /
-        (X['NumberOfDependents'] + 1)
-    )
-
-    # Train test split
-    X_train, X_test, y_train, y_test = (
-        train_test_split(
-            X, y,
-            test_size=0.20,
-            random_state=42,
-            stratify=y
-        )
-    )
-
-    # SMOTE on training only
-    smote = SMOTE(random_state=42)
-    X_train_bal, y_train_bal = (
-        smote.fit_resample(X_train, y_train)
-    )
-
-    # Scale features
-    scaler = StandardScaler()
-    X_train_scaled = pd.DataFrame(
-        scaler.fit_transform(X_train_bal),
-        columns=X.columns
-    )
-    X_test_scaled = pd.DataFrame(
-        scaler.transform(X_test),
-        columns=X.columns
-    )
-
-    # Save scaler
-    joblib.dump(scaler, 'outputs/scaler.pkl')
-
-    # Save processed files
-    os.makedirs('data/processed', exist_ok=True)
-    X_train_scaled.to_csv(
-        'data/processed/features_train.csv',
-        index=False
-    )
-    X_test_scaled.to_csv(
-        'data/processed/features_test.csv',
-        index=False
-    )
-    y_train_bal.to_csv(
-        'data/processed/target_train.csv',
-        index=False
-    )
-    y_test.to_csv(
-        'data/processed/target_test.csv',
-        index=False
-    )
-
-    return (X_train_scaled, X_test_scaled,
-            y_train_bal, y_test)
+    return lr_model, xgb_model
 
 
 @st.cache_resource
-def train_all_models(_features_train, _target_train):
+def load_scaler_and_threshold():
     """
-    Trains all three models on the processed
-    training data. Cached so training only
-    happens once per session.
+    Loads the fitted scaler and optimal
+    threshold saved during Notebook 3 and 5.
     """
-
-    non_def = (_target_train == 0).sum()
-    def_    = (_target_train == 1).sum()
-    pos_weight = non_def / def_ if def_ > 0 else 1
-
-    # Logistic Regression
-    lr_model = LogisticRegression(
-        max_iter=1000,
-        class_weight='balanced',
-        C=1.0,
-        random_state=42
+    scaler = joblib.load(
+        os.path.join('outputs', 'scaler.pkl')
     )
-    lr_model.fit(_features_train, _target_train)
-
-    # Random Forest
-    rf_model = RandomForestClassifier(
-        n_estimators=100,
-        max_depth=10,
-        min_samples_leaf=10,
-        class_weight='balanced',
-        random_state=42,
-        n_jobs=-1
+    threshold = joblib.load(
+        os.path.join('outputs',
+                     'optimal_threshold.pkl')
     )
-    rf_model.fit(_features_train, _target_train)
-
-    # XGBoost
-    xgb_model = XGBClassifier(
-        n_estimators=200,
-        learning_rate=0.05,
-        max_depth=5,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        scale_pos_weight=pos_weight,
-        random_state=42,
-        eval_metric='auc',
-        verbosity=0
-    )
-    xgb_model.fit(_features_train, _target_train)
-
-    return lr_model, rf_model, xgb_model
+    return scaler, threshold
 
 
 @st.cache_data
-def generate_all_predictions(
-    _lr_model, _rf_model, _xgb_model,
-    _features_test
+def generate_predictions_from_models(
+    _lr_model, _xgb_model, _features_test
 ):
     """
-    Generates default probability predictions
-    from all three models plus the ensemble.
+    Generates predictions from loaded models.
+    Random Forest is not available on GitHub
+    due to file size so ensemble uses only
+    Logistic Regression and XGBoost.
     """
     lr_probs  = _lr_model.predict_proba(
-        _features_test
-    )[:, 1]
-    rf_probs  = _rf_model.predict_proba(
         _features_test
     )[:, 1]
     xgb_probs = _xgb_model.predict_proba(
         _features_test
     )[:, 1]
-    ens_probs = (lr_probs + rf_probs + xgb_probs) / 3
+
+    # Ensemble of two available models
+    ens_probs = (lr_probs + xgb_probs) / 2
 
     return {
         'Logistic Regression': lr_probs,
-        'Random Forest'      : rf_probs,
         'XGBoost'            : xgb_probs,
         'Ensemble'           : ens_probs
     }
 
 
 @st.cache_data
-def compute_shap_values(_xgb_model, _features_test):
+def compute_shap_values(_xgb_model,
+                         _features_test):
     """
-    Computes SHAP values for the XGBoost model
-    on a sample of test borrowers.
+    Computes SHAP values using the pre-trained
+    XGBoost model on a sample of test borrowers.
     """
-    sample_size   = 500
-    features_samp = _features_test.iloc[:sample_size]
-    explainer     = shap.TreeExplainer(_xgb_model)
-    shap_vals     = explainer.shap_values(features_samp)
+    sample_size   = 300
+    features_samp = _features_test.iloc[
+        :sample_size
+    ]
+    explainer  = shap.TreeExplainer(_xgb_model)
+    shap_vals  = explainer.shap_values(
+        features_samp
+    )
     return shap_vals, features_samp, explainer
 
 
-# ── Load Everything ───────────────────────────
+# ── Section 5: Load Everything ────────────────
 with st.spinner(
-    "Loading CreditIQ -- training models on "
-    "150,000 borrower records... "
-    "This takes about 60 seconds on first load."
+    "Loading CreditIQ models and data... "
+    "This takes about 30 seconds on first load."
 ):
     (features_train,
      features_test,
      target_train,
      target_test,
-     feature_names) = load_or_generate_data()
+     feature_names) = load_all_data()
 
-    (lr_model,
-     rf_model,
-     xgb_model) = train_all_models(
-        features_train, target_train
+    lr_model, xgb_model = load_pretrained_models()
+
+    saved_scaler, saved_threshold = (
+        load_scaler_and_threshold()
     )
 
-    all_predictions = generate_all_predictions(
-        lr_model, rf_model, xgb_model,
-        features_test
+    # Use saved threshold instead of constant
+    OPTIMAL_THRESHOLD = float(saved_threshold)
+
+    all_predictions = generate_predictions_from_models(
+        lr_model, xgb_model, features_test
     )
 
     (shap_values,
@@ -491,26 +316,18 @@ if page == "Overview":
     st.subheader("Model Comparison")
 
     model_comparison_data = {
-        'Model'    : [
-            'Logistic Regression (Baseline)',
-            'Random Forest',
-            'XGBoost',
-            'Ensemble (All Three)'
-        ],
-        'AUC-ROC'  : [0.824, 0.842, 0.824, 0.844],
-        'Type'     : [
-            'Linear Baseline',
-            'Tree Ensemble',
-            'Gradient Boosting',
-            'Combined'
-        ],
-        'Status'   : [
-            'Baseline',
-            'Strong',
-            'Strong',
-            'Best'
-        ]
-    }
+    'Model'  : [
+        'Logistic Regression (Baseline)',
+        'XGBoost (Primary)',
+        'Ensemble (LR + XGBoost)'
+    ],
+    'AUC-ROC': [0.824, 0.824, 0.844],
+    'Status' : [
+        'Baseline',
+        'Primary -- SHAP enabled',
+        'Best -- deployed'
+    ]
+}
     comparison_df = pd.DataFrame(model_comparison_data)
     st.dataframe(
         comparison_df,
