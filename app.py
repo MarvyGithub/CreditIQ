@@ -24,7 +24,8 @@ from sklearn.metrics         import (
     roc_auc_score, confusion_matrix,
     precision_score, recall_score, f1_score
 )
-from xgboost                 import XGBClassifier
+from xgboost       
+import XGBClassifier
 import shap
 
 # ── Page Configuration ───────────────────────
@@ -709,23 +710,31 @@ elif page == "Borrower Assessment":
             'IncomePerDependent'               :
                 income_per_dependent
         }])
-
-        # Scale the input using the scaler
-        # Load scaler from outputs folder
-        scaler_path = os.path.join(
-            'outputs', 'scaler.pkl'
-        )
-
-        if os.path.exists(scaler_path):
-            scaler       = joblib.load(scaler_path)
-            input_scaled = scaler.transform(input_data)
+        
+        # CRITICAL: Reorder columns to match scaler
+        # training order exactly
+        input_data = input_data[feature_names]
+        
+        # Now scale using the saved scaler
+        try:
+            input_scaled = saved_scaler.transform(
+                input_data
+            )
             input_df_scaled = pd.DataFrame(
                 input_scaled,
                 columns=feature_names
             )
-        else:
-            # If scaler not found use raw features
+            scaling_worked = True
+        except Exception as e:
+            st.error(f"Scaling error: {e}")
+            scaling_worked = False
             input_df_scaled = input_data
+        # TEMPORARY DEBUG -- remove after confirming fix
+        if scaling_worked:
+            st.write("Scaled Income value:",
+                     input_df_scaled['MonthlyIncome'].values[0])
+            st.write("Scaled Age value:",
+                     input_df_scaled['age'].values[0])
 
         # Generate prediction
         default_probability = xgb_model.predict_proba(
