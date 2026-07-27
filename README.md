@@ -27,7 +27,7 @@ default before a single dollar is disbursed.
 ## Live Dashboard
 
 [Click here to access the CreditIQ dashboard]
-(your Streamlit URL goes here)
+(https://mycreditiqproject.streamlit.app/)
 
 ---
 
