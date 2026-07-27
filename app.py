@@ -24,8 +24,7 @@ from sklearn.metrics         import (
     roc_auc_score, confusion_matrix,
     precision_score, recall_score, f1_score
 )
-from xgboost       
-import XGBClassifier
+from xgboost import XGBClassifier
 import shap
 
 # ── Page Configuration ───────────────────────
@@ -729,17 +728,23 @@ elif page == "Borrower Assessment":
             st.error(f"Scaling error: {e}")
             scaling_worked = False
             input_df_scaled = input_data
-        # TEMPORARY DEBUG -- remove after confirming fix
-        if scaling_worked:
-            st.write("Scaled Income value:",
-                     input_df_scaled['MonthlyIncome'].values[0])
-            st.write("Scaled Age value:",
-                     input_df_scaled['age'].values[0])
+        
 
         # Generate prediction
-        default_probability = xgb_model.predict_proba(
+        # Use ensemble of both models for individual
+        # assessment. XGBoost alone produces inflated
+        # probabilities due to SMOTE + scale_pos_weight
+        # combination. Averaging with Logistic Regression
+        # produces properly calibrated predictions.
+        xgb_prob = xgb_model.predict_proba(
             input_df_scaled
         )[0][1]
+        
+        lr_prob = lr_model.predict_proba(
+            input_df_scaled
+        )[0][1]
+        
+        default_probability = (xgb_prob + lr_prob) / 2
 
         # Determine risk tier and recommendation
         if default_probability < 0.20:
