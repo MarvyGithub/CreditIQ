@@ -36,7 +36,7 @@ st.set_page_config(
 )
 
 # ── Constants ─────────────────────────────────
-OPTIMAL_THRESHOLD          = 0.39
+OPTIMAL_THRESHOLD          = 0.15
 COST_MISSED_DEFAULTER      = 15000
 COST_WRONG_REJECTION       = 500
 COLOR_NO_DEFAULT           = '#2563EB'
@@ -730,21 +730,61 @@ elif page == "Borrower Assessment":
             input_df_scaled = input_data
         
 
-        # Generate prediction
-        # Use ensemble of both models for individual
-        # assessment. XGBoost alone produces inflated
-        # probabilities due to SMOTE + scale_pos_weight
-        # combination. Averaging with Logistic Regression
-        # produces properly calibrated predictions.
-        xgb_prob = xgb_model.predict_proba(
+        # Get raw probabilities from both models
+        xgb_raw = xgb_model.predict_proba(
             input_df_scaled
         )[0][1]
         
-        lr_prob = lr_model.predict_proba(
+        lr_raw = lr_model.predict_proba(
             input_df_scaled
         )[0][1]
         
-        default_probability = (xgb_prob + lr_prob) / 2
+        # Average the two model predictions
+        raw_probability = (xgb_raw + lr_raw) / 2
+        
+        # ── Probability Calibration ───────────────────
+        # The model was trained on SMOTE balanced data
+        # where 50% of borrowers were defaulters.
+        # But in reality only 6.68% of borrowers default.
+        # This causes the model to systematically
+        # overestimate default probability.
+        #
+        # We correct this using Bayesian recalibration
+        # which adjusts for the difference between
+        # the training world (50/50) and
+        # the real world (6.68/93.32)
+        
+        training_default_rate = 0.50
+        real_default_rate     = 0.0668
+        
+        # Convert probability to odds
+        raw_odds = raw_probability / (
+            1 - raw_probability + 1e-10
+        )
+        
+        # Calculate correction factor
+        # This is the ratio of real world odds
+        # to training world odds
+        correction_factor = (
+            real_default_rate /
+            (1 - real_default_rate)
+        ) / (
+            training_default_rate /
+            (1 - training_default_rate)
+        )
+        
+        # Apply correction
+        calibrated_odds = raw_odds * correction_factor
+        
+        # Convert back to probability
+        default_probability = calibrated_odds / (
+            1 + calibrated_odds
+        )
+        
+        # Ensure probability stays between 0 and 1
+        default_probability = float(
+            np.clip(default_probability, 0.001, 0.999)
+        )
 
         # Determine risk tier and recommendation
         if default_probability < 0.20:
