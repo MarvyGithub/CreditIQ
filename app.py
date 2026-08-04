@@ -1226,10 +1226,10 @@ elif page == "About CreditIQ":
 
     st.subheader("Built By")
     st.markdown("""
-    **Aremu Gideon Marvelous**
+    
     Data Scientist and Economist
 
-    Economics graduate with published research in 
+    An Economics graduate with published research in 
     macroeconomic modelling and machine learning. 
     CreditIQ is the second project in a portfolio 
     combining economics domain knowledge with 
@@ -1238,15 +1238,8 @@ elif page == "About CreditIQ":
     what it predicts is as important as the 
     prediction itself.
     """)
-
-    col1, col2 = st.columns(2)
+    
     col1.markdown("""
-    **Links**
-    - GitHub: github.com/MarvyGithub
-    - LinkedIn: linkedin.com/in/aremugideonmarvelous
-    - Email: aremumarvelous@gmail.com
-    """)
-    col2.markdown("""
     **Other Projects**
     - MacroSense: US Economic Forecasting System
     - Nigeria GDP: Econometrics vs ML Research
